@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   test:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
       image: golang:1.26.6
@@ -111,7 +111,7 @@ jobs:
           rm -f ./opencodereview
 
   cross-compile:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     container:
       image: golang:1.26.6

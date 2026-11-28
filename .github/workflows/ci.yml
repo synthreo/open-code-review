@@ -26,7 +26,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 15
     container:
-      image: golang:1.26.6
+      image: golang:1.26.11
       options: --cpus=2
     steps:
       - uses: actions/checkout@v7
@@ -114,7 +114,7 @@ jobs:
     runs-on: self-hosted
     timeout-minutes: 10
     container:
-      image: golang:1.26.6
+      image: golang:1.26.11
       options: --cpus=2
     strategy:
       fail-fast: false

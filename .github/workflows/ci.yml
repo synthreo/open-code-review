@@ -23,13 +23,13 @@ concurrency:
 
 jobs:
   test:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     container:
       image: golang:1.26.6
       options: --cpus=2
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Trust workspace
         run: git config --global --replace-all safe.directory '*'
@@ -111,7 +111,7 @@ jobs:
           rm -f ./opencodereview
 
   cross-compile:
-    runs-on: self-hosted
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     container:
       image: golang:1.26.6
@@ -126,7 +126,7 @@ jobs:
           - {goos: windows, goarch: amd64}
           - {goos: windows, goarch: arm64}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Trust workspace
         run: git config --global --replace-all safe.directory '*'

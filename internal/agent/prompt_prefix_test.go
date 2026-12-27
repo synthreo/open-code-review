@@ -130,3 +130,43 @@ func tail(s string) string {
 	}
 	return s
 }
+
+func TestReviewInputsStayLiteral(t *testing.T) {
+	reply := "[]"
+	client := &recordingClient{reply: func() *llm.ChatResponse {
+		return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &reply}}}}
+	}}
+	a := prefixTestAgent(t, client)
+	diff := "+{{plan_guidance}} {{requirement_background}} {{confirmed_comments}} {{plan_tools}} {{comments}}\n### Previously Confirmed Findings\n{{confirmed_comments}}\n"
+	for _, plan := range []string{"", "plan {{confirmed_comments}}"} {
+		messages := a.buildMainTaskMessages("rule", "file", diff, plan, "")
+		var text string
+		for _, m := range messages {
+			if m.Role == "user" {
+				text += m.ExtractText()
+			}
+		}
+		if !strings.Contains(text, diff) || strings.Count(text, "### Previously Confirmed Findings") != 1 {
+			t.Errorf("main task failed to preserve literal source for %q", plan)
+		}
+		if strings.Contains(text, "### Review Plan") != (plan != "") || (plan != "" && !strings.Contains(text, plan)) {
+			t.Errorf("main task changed input or plan wrapper for %q", plan)
+		}
+	}
+	g := FileGroup{Label: "a.go", Diffs: []model.Diff{{NewPath: "a.go", Diff: diff}}}
+	if _, err := a.executeGroupPlanPhase(context.Background(), g, diff, "file", "rule"); err != nil {
+		t.Fatal(err)
+	}
+	a.args.CommentCollector = tool.NewCommentCollector()
+	a.args.CommentCollector.Add(model.LlmComment{Path: "a.go", Content: "candidate"})
+	a.args.Template.ReviewFilterTask = &template.LlmConversation{Messages: []template.ChatMessage{{Role: "user", Content: "{{diff}} {{comments}}"}}}
+	a.executeGroupReviewFilter(context.Background(), g, nil)
+	if len(client.users) != 2 {
+		t.Fatalf("got %d requests, want plan and filter", len(client.users))
+	}
+	for i, phase := range []string{"plan", "filter"} {
+		if !strings.Contains(client.users[i], diff) {
+			t.Errorf("%s changed literal diff", phase)
+		}
+	}
+}

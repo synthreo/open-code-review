@@ -371,17 +371,6 @@ func (r *Runner) runMainTask(ctx context.Context, messages []llm.Message, taskKe
 		content := resp.VisibleContent()
 		calls := resp.ToolCalls()
 
-		if len(calls) == 0 {
-			fmt.Fprintf(stdout.Writer(), "[ocr] No tool calls parsed for %s, retrying...\n", taskKey)
-			messages = append(messages, llm.NewTextMessage("user", r.task.EmptyResponseMessage))
-			native := resp.Native()
-			reasoning := resp.ReasoningContent()
-			if content != "" || native.Payload != nil || reasoning != "" {
-				messages = append(messages[:len(messages)-1], llm.NewToolCallMessage(content, nil, native, reasoning), messages[len(messages)-1])
-			}
-			continue
-		}
-
 		var results []ToolCallResult
 		taskCompleted := false
 		hasValidResult := false
@@ -430,6 +419,15 @@ func (r *Runner) runMainTask(ctx context.Context, messages []llm.Message, taskKe
 			fmt.Fprintf(stdout.Writer(), "[ocr] No valid tool results for %s, retrying...\n", taskKey)
 		} else {
 			consecutiveEmptyRounds = 0
+		}
+
+		if len(calls) == 0 {
+			messages = append(messages, llm.NewTextMessage("user", r.task.EmptyResponseMessage))
+			native := resp.Native()
+			if content != "" || native.Payload != nil || thinking != "" {
+				messages = append(messages[:len(messages)-1], llm.NewToolCallMessage(content, nil, native, thinking), messages[len(messages)-1])
+			}
+			continue
 		}
 
 		succeed := r.addNextMessage(ctx, content, calls, resp.Native(), thinking, results, &messages, taskKey, st)

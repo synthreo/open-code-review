@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -310,6 +311,49 @@ func TestTaskEmptyToolResultsStopWithoutGrace(t *testing.T) {
 	result, err := runner.Run(context.Background(), taskMessages(), "data")
 	if err != nil || result.Completed || result.StopReason != StopEmptyRounds || requests != 3 {
 		t.Fatalf("Run = %+v, %v; requests = %d", result, err, requests)
+	}
+}
+
+func TestTaskMissingToolCalls(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		replies []string
+		want    MainLoopStop
+	}{
+		{"no calls", []string{"text", "text", "text"}, StopEmptyRounds},
+		{"mixed", []string{"text", "empty result", "text"}, StopEmptyRounds},
+		{"reset after useful read", []string{"text", "text", "read", "text", "text", "submit"}, StopNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			task := testTask()
+			task.MaxRounds = 100
+			if slices.Contains(tc.replies, "empty result") {
+				task.ExecuteTool = func(context.Context, string, llm.ToolCall, *session.TaskRecord, string) ToolOutcome {
+					return ToolOutcome{}
+				}
+			}
+			requests := 0
+			client := taskClient(func(context.Context, llm.ChatRequest) (*llm.ChatResponse, error) {
+				requests++
+				if requests > len(tc.replies) {
+					t.Fatalf("unexpected request %d", requests)
+				}
+				switch tc.replies[requests-1] {
+				case "text":
+					text := "No findings."
+					return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &text}}}}, nil
+				case "read", "empty result":
+					return testTaskResponse("read_test_data", `{}`), nil
+				default:
+					return testTaskResponse("submit_test_result", `{"value":42}`), nil
+				}
+			})
+			runner := NewRunner(Deps{LLMClient: client, Session: session.New(t.TempDir(), "main", "fake", session.SessionOptions{})}, task)
+			result, err := runner.Run(context.Background(), taskMessages(), "data")
+			if err != nil || result.Completed != (tc.want == StopNone) || result.StopReason != tc.want || requests != len(tc.replies) {
+				t.Fatalf("Run = %+v, %v; requests = %d", result, err, requests)
+			}
+		})
 	}
 }
 

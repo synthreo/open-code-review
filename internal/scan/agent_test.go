@@ -574,3 +574,15 @@ func TestScanAgent_WaitBackground_NoLeakOnRun(t *testing.T) {
 		t.Errorf("last session JSONL record type = %q, want session_end", lastRec["type"])
 	}
 }
+
+func TestScanInputsStayLiteral(t *testing.T) {
+	a := newAgentForTest(t, makeTemplateWithFullScan())
+	a.args.Background = "context"
+	it := model.ScanItem{Path: "foo.go", Content: "{{requirement_background}}"}
+	user := a.renderMessages(it, "rule", "{{file_content}}")[1].ExtractText()
+	for _, want := range []string{"bg=context", "plan={{file_content}}", "<content>\n{{requirement_background}}\n</content>"} {
+		if !strings.Contains(user, want) {
+			t.Errorf("expected %q in %q", want, user)
+		}
+	}
+}

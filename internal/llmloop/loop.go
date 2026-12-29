@@ -571,7 +571,7 @@ func (r *Runner) addNextMessage(ctx context.Context, assistantContent string, to
 	}
 	reserved := CountMessagesTokens(reminder)
 	finalCount := CountMessagesTokens(*messages) + reserved
-	if finalCount > warnLimit {
+	if finalCount >= warnLimit {
 		r.cancelPendingCompression(st)
 		var err error
 		if *messages, err = r.runCompression(ctx, *messages, taskKey); err != nil {

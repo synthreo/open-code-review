@@ -416,27 +416,39 @@ func TestTextOnlyReplyRespectsContextLimit(t *testing.T) {
 }
 
 func TestTextOnlyReplyKeepsReminderAfterCompression(t *testing.T) {
-	task := testTask()
-	task.MaxContextTokens = 1000
-	requests := 0
-	client := taskClient(func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
-		if len(req.Tools) == 0 {
-			summary := "short review summary"
-			return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &summary}}}}, nil
-		}
-		requests++
-		if requests == 1 {
-			text := strings.Repeat("word ", 1300)
-			return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &text}}}}, nil
-		}
-		if len(req.Messages) != 3 || !strings.Contains(req.Messages[1].ExtractText(), "short review summary") || req.Messages[2].Role != "user" || req.Messages[2].ExtractText() != task.EmptyResponseMessage {
-			t.Fatal("expected the compressed prompt followed by the tool reminder")
-		}
-		return testTaskResponse("submit_test_result", `{"value":42}`), nil
-	})
-	runner := NewRunner(Deps{LLMClient: client, Session: session.New(t.TempDir(), "main", "fake", session.SessionOptions{})}, task)
-	result, err := runner.Run(context.Background(), taskMessages(), "data")
-	if err != nil || !result.Completed || requests != 2 {
-		t.Fatalf("Run = %+v, %v; requests = %d", result, err, requests)
+	for _, limit := range []string{"at limit", "over limit"} {
+		t.Run(limit, func(t *testing.T) {
+			task := testTask()
+			task.MaxContextTokens = 1000
+			text := strings.TrimSpace(strings.Repeat("word ", 1300))
+			if limit == "at limit" {
+				prompt := append(taskMessages(), llm.NewToolCallMessage(text, nil, llm.NativeTurn{}, ""), llm.NewTextMessage("user", task.EmptyResponseMessage))
+				size := CountMessagesTokens(prompt)
+				task.MaxContextTokens = (size*5 + 3) / 4
+				if PromptTokenLimit(task.MaxContextTokens) != size {
+					t.Fatalf("fixture missed threshold: %d", size)
+				}
+			}
+			requests := 0
+			client := taskClient(func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+				if len(req.Tools) == 0 {
+					summary := "short review summary"
+					return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &summary}}}}, nil
+				}
+				requests++
+				if requests == 1 {
+					return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &text}}}}, nil
+				}
+				if len(req.Messages) != 3 || !strings.Contains(req.Messages[1].ExtractText(), "short review summary") || req.Messages[2].Role != "user" || req.Messages[2].ExtractText() != task.EmptyResponseMessage {
+					t.Fatal("expected the compressed prompt followed by the tool reminder")
+				}
+				return testTaskResponse("submit_test_result", `{"value":42}`), nil
+			})
+			runner := NewRunner(Deps{LLMClient: client, Session: session.New(t.TempDir(), "main", "fake", session.SessionOptions{})}, task)
+			result, err := runner.Run(context.Background(), taskMessages(), "data")
+			if err != nil || !result.Completed || requests != 2 {
+				t.Fatalf("Run = %+v, %v; requests = %d", result, err, requests)
+			}
+		})
 	}
 }

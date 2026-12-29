@@ -392,3 +392,51 @@ func TestTaskMainCannotUseGraceOnlyTool(t *testing.T) {
 		t.Fatalf("Run=%+v, err=%v, executions=%d, requests=%d", result, err, executions, requests)
 	}
 }
+
+func TestTextOnlyReplyRespectsContextLimit(t *testing.T) {
+	task := testTask()
+	task.MaxContextTokens = 1000
+	requests := 0
+	client := taskClient(func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+		if len(req.Tools) == 0 {
+			return nil, errors.New("compression unavailable")
+		}
+		requests++
+		if size := CountMessagesTokens(req.Messages); size >= PromptTokenLimit(task.MaxContextTokens) {
+			t.Errorf("dispatched oversized main prompt with %d tokens", size)
+		}
+		text := strings.Repeat("word ", 1300)
+		return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &text}}}}, nil
+	})
+	runner := NewRunner(Deps{LLMClient: client, Session: session.New(t.TempDir(), "main", "fake", session.SessionOptions{})}, task)
+	result, err := runner.Run(context.Background(), taskMessages(), "data")
+	if err != nil || result.Completed || result.StopReason != StopCompression || requests != 1 {
+		t.Fatalf("Run = %+v, %v; requests = %d", result, err, requests)
+	}
+}
+
+func TestTextOnlyReplyKeepsReminderAfterCompression(t *testing.T) {
+	task := testTask()
+	task.MaxContextTokens = 1000
+	requests := 0
+	client := taskClient(func(_ context.Context, req llm.ChatRequest) (*llm.ChatResponse, error) {
+		if len(req.Tools) == 0 {
+			summary := "short review summary"
+			return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &summary}}}}, nil
+		}
+		requests++
+		if requests == 1 {
+			text := strings.Repeat("word ", 1300)
+			return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &text}}}}, nil
+		}
+		if len(req.Messages) != 3 || !strings.Contains(req.Messages[1].ExtractText(), "short review summary") || req.Messages[2].Role != "user" || req.Messages[2].ExtractText() != task.EmptyResponseMessage {
+			t.Fatal("expected the compressed prompt followed by the tool reminder")
+		}
+		return testTaskResponse("submit_test_result", `{"value":42}`), nil
+	})
+	runner := NewRunner(Deps{LLMClient: client, Session: session.New(t.TempDir(), "main", "fake", session.SessionOptions{})}, task)
+	result, err := runner.Run(context.Background(), taskMessages(), "data")
+	if err != nil || !result.Completed || requests != 2 {
+		t.Fatalf("Run = %+v, %v; requests = %d", result, err, requests)
+	}
+}

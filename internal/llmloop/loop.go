@@ -421,15 +421,6 @@ func (r *Runner) runMainTask(ctx context.Context, messages []llm.Message, taskKe
 			consecutiveEmptyRounds = 0
 		}
 
-		if len(calls) == 0 {
-			messages = append(messages, llm.NewTextMessage("user", r.task.EmptyResponseMessage))
-			native := resp.Native()
-			if content != "" || native.Payload != nil || thinking != "" {
-				messages = append(messages[:len(messages)-1], llm.NewToolCallMessage(content, nil, native, thinking), messages[len(messages)-1])
-			}
-			continue
-		}
-
 		succeed := r.addNextMessage(ctx, content, calls, resp.Native(), thinking, results, &messages, taskKey, st)
 		if !succeed {
 			fmt.Fprintf(stdout.Writer(), "[ocr] Context compression exceeded threshold for %s, stopping.\n", taskKey)
@@ -565,24 +556,28 @@ func (r *Runner) addNextMessage(ctx context.Context, assistantContent string, to
 		}
 	}
 
-	if len(toolCalls) > 0 {
+	if len(toolCalls) > 0 || assistantContent != "" || native.Payload != nil || reasoningContent != "" {
 		*messages = append(*messages, llm.NewToolCallMessage(assistantContent, toolCalls, native, reasoningContent))
-	} else if assistantContent != "" || native.Payload != nil {
-		*messages = append(*messages, llm.NewToolCallMessage(assistantContent, nil, native, reasoningContent))
 	}
 
 	for _, rs := range results {
 		*messages = append(*messages, llm.NewToolResultMessage(rs.ToolCallID, rs.Result))
 	}
 
-	finalCount := CountMessagesTokens(*messages)
+	// Count the reminder in the next prompt but keep it outside the history being summarized.
+	var reminder []llm.Message
+	if len(toolCalls) == 0 {
+		reminder = []llm.Message{llm.NewTextMessage("user", r.task.EmptyResponseMessage)}
+	}
+	reserved := CountMessagesTokens(reminder)
+	finalCount := CountMessagesTokens(*messages) + reserved
 	if finalCount > warnLimit {
 		r.cancelPendingCompression(st)
 		var err error
 		if *messages, err = r.runCompression(ctx, *messages, taskKey); err != nil {
 			fmt.Fprintf(stdout.Writer(), "[ocr] Memory compression failed: %v\n", err)
 		}
-		finalCount = CountMessagesTokens(*messages)
+		finalCount = CountMessagesTokens(*messages) + reserved
 	}
 
 	// Trigger async compression only after all appends for this update, so
@@ -592,5 +587,6 @@ func (r *Runner) addNextMessage(ctx context.Context, assistantContent string, to
 		r.triggerAsyncCompression(ctx, st, *messages, taskKey)
 	}
 
+	*messages = append(*messages, reminder...)
 	return finalCount < warnLimit
 }

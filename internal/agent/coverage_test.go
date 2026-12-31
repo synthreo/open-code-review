@@ -779,6 +779,7 @@ func TestExecuteSubtask_TokenThresholdExceeded(t *testing.T) {
 		Session:   sess,
 		Template: template.Template{
 			MaxTokens:           10,
+			PlanTask:            &template.LlmConversation{Messages: []template.ChatMessage{{Role: "user", Content: "Plan: {{diffs}}"}}},
 			MaxToolRequestTimes: 5,
 			MainTask: template.LlmConversation{
 				Messages: []template.ChatMessage{
@@ -793,6 +794,9 @@ func TestExecuteSubtask_TokenThresholdExceeded(t *testing.T) {
 	completed, stop, err := a.executeGroupSubtask(context.Background(), FileGroup{Label: a.diffs[0].NewPath, Diffs: []model.Diff{a.diffs[0]}})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if n := len(sess.GetOrCreateFileSession("a.go").TaskRecords[session.PlanTask]); n != 0 {
+		t.Fatalf("oversized review started %d planning calls", n)
 	}
 	if completed {
 		t.Fatal("token-threshold skip should not complete review")
@@ -820,31 +824,32 @@ func TestExecuteSubtask_TokenThresholdExceeded(t *testing.T) {
 }
 
 func TestExecuteSubtask_WithPlanPhase(t *testing.T) {
+	for _, tc := range []struct {
+		name, plan string
+		wantPlan   bool
+	}{
+		{"fits", "my plan", true},
+		{"optional plan would exceed limit", strings.Repeat("detail ", 1000), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testReviewWithPlan(t, tc.plan, tc.wantPlan) })
+	}
+}
+
+func testReviewWithPlan(t *testing.T, planText string, wantPlan bool) {
 	tmpDir := t.TempDir()
 	sess := session.New(tmpDir, "main", "test", session.SessionOptions{ReviewMode: "diff"})
 
-	planText := "my plan"
-	doneContent := ""
-	client := &fakeAgentClient{
-		responses: []*llm.ChatResponse{
-			{
+	planning := true
+	client := &recordingClient{reply: func() *llm.ChatResponse {
+		if planning {
+			planning = false
+			return &llm.ChatResponse{
 				Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &planText}}},
 				Usage:   &llm.UsageInfo{PromptTokens: 5, CompletionTokens: 3},
-			},
-			{
-				Choices: []llm.Choice{{
-					Message: llm.ResponseMessage{
-						Content: &doneContent,
-						ToolCalls: []llm.ToolCall{{
-							ID: "c1", Type: "function",
-							Function: llm.FunctionCall{Name: "task_done", Arguments: "{}"},
-						}},
-					},
-				}},
-				Usage: &llm.UsageInfo{PromptTokens: 10, CompletionTokens: 5},
-			},
-		},
-	}
+			}
+		}
+		return agentTaskDoneResponse()
+	}}
 
 	reg := tool.NewRegistry()
 	a := New(Args{
@@ -853,7 +858,7 @@ func TestExecuteSubtask_WithPlanPhase(t *testing.T) {
 		Session:   sess,
 		Tools:     reg,
 		Template: template.Template{
-			MaxTokens:             100000,
+			MaxTokens:             512,
 			MaxToolRequestTimes:   10,
 			PlanModeLineThreshold: 0,
 			PlanTask: &template.LlmConversation{
@@ -877,6 +882,15 @@ func TestExecuteSubtask_WithPlanPhase(t *testing.T) {
 	completed, stop, err := a.executeGroupSubtask(context.Background(), FileGroup{Label: a.diffs[0].NewPath, Diffs: []model.Diff{a.diffs[0]}})
 	if err != nil {
 		t.Fatalf("executeGroupSubtask: %v", err)
+	}
+	if len(client.users) != 2 || !strings.Contains(client.users[0], "Plan for:") {
+		t.Fatalf("want plan and review, got %d requests", len(client.users))
+	}
+	if !strings.Contains(client.users[1], "+new code") || strings.Contains(client.users[1], planText) != wantPlan {
+		t.Fatalf("review must retain the diff with plan present=%t", wantPlan)
+	}
+	if a.TotalInputTokens() != 15 {
+		t.Errorf("got %d input tokens, want both calls counted", a.TotalInputTokens())
 	}
 	if !completed {
 		t.Fatal("expected completed review")

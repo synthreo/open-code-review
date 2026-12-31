@@ -187,6 +187,19 @@ func TestBuildGroupFilterCommentsJSON(t *testing.T) {
 	}
 }
 
+func TestParseFilterCanonicalIDs(t *testing.T) {
+	raw := `["c-0junk","c-1.5","c-02","c-+3","c- 4","c-5","c-5","c-6","c-9999999999999999999999999","c--0"]`
+	calls := []llm.ToolCall{{Function: llm.FunctionCall{Name: "report_incorrect_comments", Arguments: `{"comment_ids":` + raw + `}`}}}
+	for mode, got := range map[string]map[int]struct{}{
+		"text": parseFilterResponse(raw, 6),
+		"tool": parseFilterToolCalls(calls, 6),
+	} {
+		if _, ok := got[5]; !ok || len(got) != 1 {
+			t.Errorf("%s removed %v, want only c-5", mode, got)
+		}
+	}
+}
+
 func TestParseFilterResponse(t *testing.T) {
 	tests := []struct {
 		name    string

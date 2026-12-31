@@ -1927,7 +1927,7 @@ func (a *Agent) executeGroupReviewFilter(ctx context.Context, g FileGroup, from 
 
 	indices := parseFilterToolCalls(resp.ToolCalls(), len(candidates))
 	if indices == nil {
-		indices = parseFilterResponse(resp.Content(), len(candidates))
+		indices = parseFilterResponse(resp.VisibleContent(), len(candidates))
 	}
 	telemetry.SetAttr(span, "comments.filtered", len(indices))
 	if len(indices) == 0 {
@@ -1972,7 +1972,7 @@ func buildGroupFilterCommentsJSON(comments []model.LlmComment) string {
 	items := make([]filterComment, len(comments))
 	for i, cm := range comments {
 		items[i] = filterComment{
-			ID:           fmt.Sprintf("c-%d", i),
+			ID:           filterCommentID(i),
 			Path:         cm.Path,
 			Content:      cm.Content,
 			ExistingCode: cm.ExistingCode,
@@ -1980,6 +1980,20 @@ func buildGroupFilterCommentsJSON(comments []model.LlmComment) string {
 	}
 	data, _ := json.Marshal(items)
 	return string(data)
+}
+
+func filterCommentID(index int) string {
+	return "c-" + strconv.Itoa(index)
+}
+
+func addFilterIDs(indices map[int]struct{}, ids []string, total int) {
+	for _, id := range ids {
+		// Only an exact ID issued for this group can suppress a finding.
+		index, err := strconv.Atoi(strings.TrimPrefix(id, "c-"))
+		if err == nil && index >= 0 && index < total && id == filterCommentID(index) {
+			indices[index] = struct{}{}
+		}
+	}
 }
 
 // parseFilterToolCalls extracts comment indices from the filter tool call response.
@@ -2004,12 +2018,7 @@ func parseFilterToolCalls(calls []llm.ToolCall, total int) map[int]struct{} {
 			if indices == nil {
 				indices = make(map[int]struct{})
 			}
-			for _, id := range args.CommentIDs {
-				var idx int
-				if _, err := fmt.Sscanf(id, "c-%d", &idx); err == nil && idx >= 0 && idx < total {
-					indices[idx] = struct{}{}
-				}
-			}
+			addFilterIDs(indices, args.CommentIDs, total)
 		}
 	}
 	return indices
@@ -2029,12 +2038,7 @@ func parseFilterResponse(raw string, total int) map[int]struct{} {
 		return nil
 	}
 	indices := make(map[int]struct{})
-	for _, id := range ids {
-		var idx int
-		if _, err := fmt.Sscanf(id, "c-%d", &idx); err == nil && idx >= 0 && idx < total {
-			indices[idx] = struct{}{}
-		}
-	}
+	addFilterIDs(indices, ids, total)
 	return indices
 }
 

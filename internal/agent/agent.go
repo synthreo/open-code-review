@@ -1431,6 +1431,15 @@ func (a *Agent) executeGroupSubtask(ctx context.Context, g FileGroup) (bool, *su
 	// Merge system rules for all files in the group
 	rule := a.resolveGroupSystemRule(g.Diffs)
 
+	// A plan cannot rescue a main prompt that is already too large.
+	if len(a.args.Template.MainTask.Messages) == 0 {
+		return false, nil, errMainTaskEmpty
+	}
+	messages := a.buildMainTaskMessages(rule, changeFilesExcludingGroup, concatenatedDiffs, "", "")
+	if stop := a.checkPromptBudget(ctx, messages, groupKey, 1); stop != nil {
+		return false, stop, nil
+	}
+
 	// Phase 1: Plan (skip when changes are below threshold)
 	planEnabled := a.args.Template.PlanTask != nil && len(a.args.Template.PlanTask.Messages) > 0
 	planRequired := a.args.Template.PlanRequired(len(g.Diffs), totalChanged, maxFileChanged)
@@ -1460,9 +1469,12 @@ func (a *Agent) executeGroupSubtask(ctx context.Context, g FileGroup) (bool, *su
 			telemetry.AnyToAttr("threshold.group", a.args.Template.PlanModeGroupLineThreshold))
 	}
 
-	// Phase 2: Main task loop (multi-round)
-	if len(a.args.Template.MainTask.Messages) == 0 {
-		return false, nil, errMainTaskEmpty
+	if planResult != "" {
+		// Optional guidance must never displace the diff from a review that fits.
+		planned := a.buildMainTaskMessages(rule, changeFilesExcludingGroup, concatenatedDiffs, planResult, "")
+		if llmloop.CountMessagesTokens(planned) <= llmloop.PromptTokenLimit(a.args.Template.MaxTokens) {
+			messages = planned
+		}
 	}
 
 	maxRounds := a.args.Template.ReviewRounds()
@@ -1495,20 +1507,12 @@ func (a *Agent) executeGroupSubtask(ctx context.Context, g FileGroup) (bool, *su
 			break
 		}
 
-		// Round 2+ strips the plan to avoid it acting as a coverage ceiling.
-		roundPlan := planResult
+		// Later rounds use confirmed findings instead of planning guidance.
 		if round > 1 {
-			roundPlan = ""
-		}
-
-		confirmedText := buildConfirmedCommentsBlock(confirmed)
-		messages := a.buildMainTaskMessages(rule, changeFilesExcludingGroup, concatenatedDiffs, roundPlan, confirmedText)
-
-		if stop := a.checkPromptBudget(ctx, messages, groupKey, round); stop != nil {
-			if round == 1 {
-				return false, stop, nil
+			messages = a.buildMainTaskMessages(rule, changeFilesExcludingGroup, concatenatedDiffs, "", buildConfirmedCommentsBlock(confirmed))
+			if stop := a.checkPromptBudget(ctx, messages, groupKey, round); stop != nil {
+				break
 			}
-			break
 		}
 
 		mainCompleted, mainStop, err := func() (bool, llmloop.MainLoopStop, error) {

@@ -273,9 +273,30 @@ func (c *filterRequestCaptureClient) CompletionsWithCtx(_ context.Context, req l
 	}, nil
 }
 
-func TestExecuteReviewFilter_OmitsToolChoiceAndFailsOpenWithoutToolCall(t *testing.T) {
+func TestExecuteReviewFilter_ResponseSelection(t *testing.T) {
+	ids := `["c-0"]`
+	cases := []struct {
+		name    string
+		message llm.ResponseMessage
+		want    int
+	}{
+		{"unstructured answer", llm.ResponseMessage{Content: new("I approve all comments.")}, 1},
+		{"reasoning only", llm.ResponseMessage{ReasoningContent: ids}, 1},
+		{"visible answer", llm.ResponseMessage{Content: &ids}, 0},
+		{"tool takes precedence", llm.ResponseMessage{Content: &ids, ToolCalls: []llm.ToolCall{{Function: llm.FunctionCall{Name: "approve_all_comments", Arguments: "{}"}}}}, 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			checkFilteredComments(t, tc.message, tc.want)
+		})
+	}
+}
+
+func checkFilteredComments(t *testing.T, message llm.ResponseMessage, want int) {
+	t.Helper()
+	response := &llm.ChatResponse{Choices: []llm.Choice{{Message: message}}}
 	sess := session.New(t.TempDir(), "main", "test", session.SessionOptions{ReviewMode: "diff"})
-	client := &filterRequestCaptureClient{}
+	client := &filterRequestCaptureClient{response: response}
 	collector := tool.NewCommentCollector()
 	collector.Add(model.LlmComment{Path: "a.go", Content: "keep this"})
 
@@ -305,8 +326,8 @@ func TestExecuteReviewFilter_OmitsToolChoiceAndFailsOpenWithoutToolCall(t *testi
 	if len(client.request.Tools) != len(filterTools) {
 		t.Errorf("tools = %d, want %d", len(client.request.Tools), len(filterTools))
 	}
-	if got := len(collector.CommentsForPath("a.go")); got != 1 {
-		t.Errorf("comments = %d, want 1 after text-only response", got)
+	if got := len(collector.CommentsForPath("a.go")); got != want {
+		t.Errorf("comments = %d, want %d", got, want)
 	}
 }
 

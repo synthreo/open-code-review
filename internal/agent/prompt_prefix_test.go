@@ -61,7 +61,7 @@ func prefixTestAgent(t *testing.T, client llm.LLMClient) *Agent {
 	a := New(Args{
 		LLMClient:  client,
 		Model:      "test",
-		Session:    session.New(t.TempDir(), "main", "test", session.SessionOptions{ReviewMode: "diff"}),
+		Session:    session.New(t.TempDir(), "main", "test", session.SessionOptions{ReviewMode: "diff", Operation: session.OperationReview}),
 		Tools:      tool.NewRegistry(),
 		Template:   *tpl,
 		Background: prefixTestBackground,
@@ -168,5 +168,78 @@ func TestReviewInputsStayLiteral(t *testing.T) {
 		if !strings.Contains(client.users[i], diff) {
 			t.Errorf("%s changed literal diff", phase)
 		}
+	}
+}
+
+func TestDispatchRenderedGroupBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		groupByModel                 bool
+		background, first, wantCalls int
+		partial                      bool
+	}{
+		{"bundle fits", false, 1, 750, 1, false},
+		{"bundle exceeds limit", false, 550, 750, 2, false},
+		{"model group exceeds limit", true, 550, 750, 2, false},
+		{"only the first file exceeds limit", false, 550, 2600, 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			grouping := tc.groupByModel
+			c := &recordingClient{reply: func() *llm.ChatResponse {
+				if grouping {
+					grouping = false
+					text := `[{"label":"pair","files":[0,1]}]`
+					return &llm.ChatResponse{Choices: []llm.Choice{{Message: llm.ResponseMessage{Content: &text}}}}
+				}
+				return agentTaskDoneResponse()
+			}}
+			a := prefixTestAgent(t, c)
+			a.args.Template.MaxTokens = 3000
+			a.args.Background = strings.Repeat("common ", tc.background)
+			if tc.groupByModel {
+				a.args.Template.GroupingMinFiles = 0
+			}
+			a.diffs[0].Diff = "+alpha " + strings.Repeat("changed ", tc.first)
+			a.diffs[1].Diff = "+beta " + strings.Repeat("changed ", 750)
+			_, err := a.dispatchSubtasks(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			manifest := finishManifestFlow(t, a)
+			coverage := manifest.Coverage
+			if tc.partial {
+				if manifest.TerminalState != session.StatePartial || len(coverage.Completed) != 1 || len(coverage.Failed) != 1 || coverage.Failed[0].Classification != session.FailureBudget {
+					t.Fatalf("expected one budget failure, got %+v", coverage)
+				}
+				found := false
+				for _, w := range a.Warnings() {
+					found = found || w.Type == "token_threshold_exceeded"
+				}
+				if !found {
+					t.Error("missing token threshold warning")
+				}
+			} else if manifest.TerminalState != session.StateComplete || len(coverage.Completed) != 2 {
+				t.Fatalf("expected both files reviewed, got %+v", coverage)
+			}
+			reviews := c.users
+			if tc.groupByModel {
+				if len(reviews) == 0 || !strings.Contains(reviews[0], "pkg/alpha.go") {
+					t.Fatal("missing grouping request")
+				}
+				reviews = reviews[1:]
+			}
+			if len(reviews) != tc.wantCalls {
+				t.Fatalf("review calls = %d, want %d", len(reviews), tc.wantCalls)
+			}
+			for i, d := range a.diffs {
+				want := 1
+				if i == 0 && tc.partial {
+					want = 0
+				}
+				if got := strings.Count(strings.Join(reviews, "\n"), strings.TrimSpace(d.Diff)); got != want {
+					t.Errorf("reviews containing %s = %d, want %d", d.NewPath, got, want)
+				}
+			}
+		})
 	}
 }

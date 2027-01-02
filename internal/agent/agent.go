@@ -657,7 +657,7 @@ func (a *Agent) dispatchSubtasks(ctx context.Context) ([]model.LlmComment, error
 
 	// Group files semantically via LLM.
 	groupResult := groupDiffs(ctx, nonDeleted, a.args.LLMClient, a.args.Model,
-		a.args.Template, llmloop.PromptTokenLimit(a.args.Template.MaxTokens),
+		a.args.Template, a.groupFits,
 		&groupingSessionOpts{session: a.session, provider: a.args.Provider, model: a.args.Model})
 	groups := groupResult.groups
 	a.fileGroups = groups
@@ -1353,6 +1353,21 @@ func (a *Agent) buildMainTaskMessages(rule, changeFiles, diffs, planResult, conf
 	return messages
 }
 
+// The split decision and the first review must include the same instructions,
+// other-file list and markup. Optional planning happens only after this fits.
+func (a *Agent) initialGroupPrompt(diffs []model.Diff) (messages []llm.Message, rule, otherFiles, patch string) {
+	rule = a.resolveGroupSystemRule(diffs)
+	otherFiles = a.buildChangeFilesExceptGroup(diffs)
+	patch = buildConcatenatedDiffs(diffs)
+	messages = a.buildMainTaskMessages(rule, otherFiles, patch, "", "")
+	return
+}
+
+func (a *Agent) groupFits(diffs []model.Diff) bool {
+	messages, _, _, _ := a.initialGroupPrompt(diffs)
+	return llmloop.CountMessagesTokens(messages) <= llmloop.PromptTokenLimit(a.args.Template.MaxTokens)
+}
+
 // checkPromptBudget validates that the rendered messages fit within the token
 // limit. Returns a *subtaskStop when they do not, nil otherwise.
 func (a *Agent) checkPromptBudget(ctx context.Context, messages []llm.Message, groupKey string, round int) *subtaskStop {
@@ -1422,20 +1437,11 @@ func (a *Agent) executeGroupSubtask(ctx context.Context, g FileGroup) (bool, *su
 		return false, nil, ctx.Err()
 	}
 
-	// Build concatenated diffs as per-file XML elements
-	concatenatedDiffs := buildConcatenatedDiffs(g.Diffs)
-
-	// Build change-files list excluding all group members
-	changeFilesExcludingGroup := a.buildChangeFilesExceptGroup(g.Diffs)
-
-	// Merge system rules for all files in the group
-	rule := a.resolveGroupSystemRule(g.Diffs)
-
 	// A plan cannot rescue a main prompt that is already too large.
 	if len(a.args.Template.MainTask.Messages) == 0 {
 		return false, nil, errMainTaskEmpty
 	}
-	messages := a.buildMainTaskMessages(rule, changeFilesExcludingGroup, concatenatedDiffs, "", "")
+	messages, rule, changeFilesExcludingGroup, concatenatedDiffs := a.initialGroupPrompt(g.Diffs)
 	if stop := a.checkPromptBudget(ctx, messages, groupKey, 1); stop != nil {
 		return false, stop, nil
 	}
